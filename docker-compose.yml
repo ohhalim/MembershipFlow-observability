@@ -1,3 +1,9 @@
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   mysql:
     image: mysql:8.0
@@ -14,6 +20,7 @@ services:
       retries: 10
     networks:
       - incident-data
+    logging: *default-logging
     restart: unless-stopped
 
   incident-db-bootstrap:
@@ -83,6 +90,7 @@ services:
     networks:
       - incident-data
       - incident-ingress
+    logging: *default-logging
     restart: unless-stopped
 
   incident-worker:
@@ -115,11 +123,12 @@ services:
     networks:
       - default
       - incident-data
+    logging: *default-logging
     restart: unless-stopped
 
   loki:
     image: grafana/loki:3.7.2
-    command: ["-config.file=/etc/loki/local-config.yaml"]
+    command: ["-config.file=/etc/loki/local-config.yaml", "-log.level=warn"]
     volumes:
       - ./loki/local-config.yaml:/etc/loki/local-config.yaml:ro
       - loki_data:/loki
@@ -127,6 +136,7 @@ services:
       - "${LOKI_BIND_ADDRESS:-0.0.0.0}:3100:3100"
     networks:
       - default
+    logging: *default-logging
     restart: unless-stopped
 
   prometheus:
@@ -142,6 +152,7 @@ services:
       - "membershipflow-app:${APP_SERVER_PRIVATE_IP}"
     networks:
       - default
+    logging: *default-logging
     restart: unless-stopped
 
   grafana:
@@ -155,6 +166,7 @@ services:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_USER:-admin}
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD}
       GF_ENABLE_ENVIRONMENT_VARIABLE_EXPANSION: "true"
+      GF_LOG_LEVEL: warn
       INCIDENT_WEBHOOK_SECRET: ${INCIDENT_WEBHOOK_SECRET}
     depends_on:
       - prometheus
@@ -163,6 +175,7 @@ services:
     networks:
       - default
       - incident-ingress
+    logging: *default-logging
     restart: unless-stopped
 
 networks:
