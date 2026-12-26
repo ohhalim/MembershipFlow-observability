@@ -1,11 +1,12 @@
 import os
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
+import httpx
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import URL, create_engine, event, func, select, text
+from sqlalchemy import URL, create_engine, event, func, select, text, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 from testcontainers.community.mysql import MySqlContainer
@@ -455,5 +456,84 @@ async def test_worker_moves_pending_job_to_succeeded(
         assert stored_evidence is not None
         assert stored_evidence.collector_version == "grafana-loki-mysql-v3"
         assert stored_evidence.content_json["alert_evidence"][0]["evidence_id"] == "A1"
+
+    runtime_engine.dispose()
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("error", "attempts", "failure_code"),
+    [
+        (TimeoutError(), 3, "DEPENDENCY_UNAVAILABLE"),
+        (httpx.ConnectError("connection refused"), 3, "DEPENDENCY_UNAVAILABLE"),
+        (ValueError("invalid analysis"), 1, "INVALID_ANALYSIS"),
+    ],
+)
+async def test_failed_analysis_still_delivers_original_alert(
+    mysql_database, monkeypatch, error, attempts, failure_code
+) -> None:
+    runtime_engine = create_engine(
+        runtime_url(mysql_database, "membershipflow_incident")
+    )
+    session_factory = sessionmaker(bind=runtime_engine, expire_on_commit=False)
+    with session_factory() as session, session.begin():
+        session.execute(
+            update(NotificationDeliveryModel)
+            .where(NotificationDeliveryModel.status == "PENDING")
+            .values(status="SENT")
+        )
+    with session_factory() as session:
+        created = IncidentRepository().create_with_job(
+            session,
+            CreateIncidentCommand(
+                dedup_key=f"failed-{type(error).__name__}",
+                started_at=datetime.now(UTC),
+                masked_event={"labels": {"alertname": "BackendDown"}},
+            ),
+        )
+
+    class FailingLlmClient:
+        async def analyze(self, _evidence):
+            raise error
+
+    class EmptyLokiClient:
+        async def collect(self, _started_at):
+            now = datetime.now(UTC)
+            return EvidenceBundle(window_start=now, window_end=now, log_evidence=[])
+
+    sent = []
+
+    class FakeSlackClient:
+        async def send(self, payload):
+            sent.append(payload["text"])
+
+    monkeypatch.setattr(worker_module, "SessionFactory", session_factory)
+    settings = Settings(incident_db_password="test-password", _env_file=None)
+    for attempt in range(1, attempts + 1):
+        with session_factory() as session, session.begin():
+            job = session.get(AnalysisJobModel, created.job_id)
+            job.available_at = datetime.now(UTC).replace(tzinfo=None) - timedelta(
+                seconds=1
+            )
+        assert await worker_module.run_once(
+            settings, "failing-worker", EmptyLokiClient(), FailingLlmClient()
+        )
+        delivered = await worker_module.deliver_notification_once(
+            settings, "failing-worker", FakeSlackClient()
+        )
+        assert delivered is (attempt == attempts)
+
+    assert sent == ["MembershipFlow 알람: BackendDown (분석 실패)"]
+    with Session(runtime_engine) as session:
+        job = session.get(AnalysisJobModel, created.job_id)
+        assert job.status == "FAILED"
+        assert job.failure_code == failure_code
+        delivery = session.scalar(
+            select(NotificationDeliveryModel).where(
+                NotificationDeliveryModel.incident_id == created.incident_id
+            )
+        )
+        assert delivery.status == "SENT"
 
     runtime_engine.dispose()
