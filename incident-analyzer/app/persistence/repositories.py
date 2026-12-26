@@ -251,6 +251,19 @@ class AnalysisJobRepository:
             job.lease_until = None
             job.failure_code = failure_code[:64]
             job.updated_at = now
+            if not should_retry:
+                session.add(
+                    NotificationDeliveryModel(
+                        incident_id=claimed.incident_id,
+                        analysis_revision=claimed.analysis_revision,
+                        destination="SLACK",
+                        status="PENDING",
+                        available_at=now,
+                        attempt_count=0,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                )
 
 
 class NotificationDeliveryRepository:
@@ -288,7 +301,17 @@ class NotificationDeliveryRepository:
                     AnalysisResultModel.analysis_revision == delivery.analysis_revision,
                 )
             )
-            if incident is None or result is None:
+            failure_code = None
+            if result is None:
+                failure_code = session.scalar(
+                    select(AnalysisJobModel.failure_code).where(
+                        AnalysisJobModel.incident_id == delivery.incident_id,
+                        AnalysisJobModel.analysis_revision
+                        == delivery.analysis_revision,
+                        AnalysisJobModel.status == "FAILED",
+                    )
+                )
+            if incident is None or (result is None and failure_code is None):
                 raise RuntimeError("notification source data is missing")
             delivery.status = "SENDING"
             delivery.attempt_count += 1
@@ -302,7 +325,8 @@ class NotificationDeliveryRepository:
                 analysis_revision=delivery.analysis_revision,
                 started_at=incident.started_at.replace(tzinfo=UTC),
                 masked_event=incident.masked_event_json,
-                analysis=result.content_json,
+                analysis=result.content_json if result is not None else None,
+                failure_code=failure_code,
             )
 
     def complete(
