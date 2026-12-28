@@ -71,9 +71,60 @@ def _bullet_lines(items: list[str], limit: int) -> str:
     return "\n".join(selected) if selected else "• 없음"
 
 
+def _render_unanalyzed_message(
+    delivery: ClaimedNotificationDelivery,
+) -> dict[str, Any]:
+    alert_name = _event_value(delivery.masked_event, "alertname", "UnknownAlert")
+    severity = _event_value(delivery.masked_event, "severity")
+    route = _event_value(delivery.masked_event, "route")
+    started_at = delivery.started_at.astimezone(KST).strftime("%Y-%m-%d %H:%M:%S KST")
+    return {
+        "text": f"MembershipFlow 알람: {alert_name} (분석 실패)",
+        "blocks": [
+            {
+                "type": "header",
+                "text": {"type": "plain_text", "text": "🚨 MembershipFlow 알람"},
+            },
+            {
+                "type": "section",
+                "fields": [
+                    {"type": "mrkdwn", "text": f"*알림*\n{alert_name}"},
+                    {"type": "mrkdwn", "text": f"*심각도*\n{severity}"},
+                    {"type": "mrkdwn", "text": f"*경로*\n{route}"},
+                    {"type": "mrkdwn", "text": f"*발생 시각*\n{started_at}"},
+                ],
+            },
+            {
+                "type": "section",
+                "text": {
+                    "type": "mrkdwn",
+                    "text": (
+                        "AI 분석에 실패해 원래 알람만 보냅니다. "
+                        f"로그를 직접 확인해 주세요. (`{delivery.failure_code}`)"
+                    ),
+                },
+            },
+            {
+                "type": "context",
+                "elements": [
+                    {
+                        "type": "mrkdwn",
+                        "text": (
+                            f"Incident `{delivery.incident_id}`, "
+                            f"revision {delivery.analysis_revision}"
+                        ),
+                    }
+                ],
+            },
+        ],
+    }
+
+
 def render_incident_message(
     delivery: ClaimedNotificationDelivery,
 ) -> dict[str, Any]:
+    if delivery.analysis is None:
+        return _render_unanalyzed_message(delivery)
     result = delivery.analysis
     facts = [
         f"{item.get('statement', '-')} [{', '.join(item.get('evidenceIds', []))}]"

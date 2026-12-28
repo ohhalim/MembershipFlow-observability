@@ -10,7 +10,8 @@ class ClaimedNotificationDelivery:
     analysis_revision: int
     started_at: datetime
     masked_event: dict[str, Any]
-    analysis: dict[str, Any]
+    analysis: dict[str, Any] | None
+    failure_code: str | None = None
 
 
 @dataclass(frozen=True)

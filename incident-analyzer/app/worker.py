@@ -4,6 +4,7 @@ import socket
 import sys
 from uuid import uuid4
 
+import httpx
 from google.genai import errors
 from pydantic import ValidationError
 
@@ -81,7 +82,7 @@ async def run_once(
                 settings.job_max_attempts,
             )
         return True
-    except (TimeoutError, errors.APIError, OSError):
+    except (TimeoutError, errors.APIError, httpx.RequestError, OSError):
         with SessionFactory() as session:
             repository.fail(
                 session,

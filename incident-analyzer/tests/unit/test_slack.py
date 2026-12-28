@@ -54,6 +54,32 @@ def test_render_incident_message_contains_bounded_analysis() -> None:
     assert "masked sample" not in rendered
 
 
+def test_render_incident_message_without_analysis_keeps_original_alert() -> None:
+    payload = render_incident_message(
+        ClaimedNotificationDelivery(
+            delivery_id=2,
+            incident_id="01TESTINCIDENT0000000000001",
+            analysis_revision=1,
+            started_at=datetime(2026, 12, 21, 1, 12, 30, tzinfo=UTC),
+            masked_event={
+                "labels": {
+                    "alertname": "운영 백엔드 응답 중단",
+                    "severity": "critical",
+                },
+            },
+            analysis=None,
+            failure_code="DEPENDENCY_UNAVAILABLE",
+        )
+    )
+    rendered = str(payload)
+
+    assert payload["text"] == "MembershipFlow 알람: 운영 백엔드 응답 중단 (분석 실패)"
+    assert "critical" in rendered
+    assert "2026-12-21 10:12:30 KST" in rendered
+    assert "DEPENDENCY_UNAVAILABLE" in rendered
+    assert "원인 후보" not in rendered
+
+
 @pytest.mark.anyio
 async def test_slack_client_accepts_ok_response() -> None:
     async def handler(request: httpx.Request) -> httpx.Response:
